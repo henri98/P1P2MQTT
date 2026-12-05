@@ -1,0 +1,2 @@
+# Python byte code (the ESPHome container writes it into the component)
+__pycache__/

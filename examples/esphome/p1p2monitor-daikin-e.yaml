@@ -1,0 +1,227 @@
+# Example ESPHome configuration for the P1P2MQTT bridge (ESP8266 + ATmega328P with P1P2Monitor).
+# The p1p2monitor component reads the serial output of P1P2Monitor (Daikin E-series build).
+#
+# Before you start:
+#   1. Flash the Daikin E-series build of P1P2Monitor on the ATmega.
+#   2. Put wifi_ssid, wifi_password, api_key and ota_password in secrets.yaml.
+#   3. Run "esphome run p1p2monitor-daikin-e.yaml" from this directory.
+#
+# Remove the entities that you do not need. Each entity uses RAM, and the ESP8266 has little RAM.
+
+substitutions:
+  name: p1p2monitor
+  friendly_name: Daikin heat pump
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp8266:
+  board: esp12e  # ESP-12F module on the P1P2MQTT bridge, 4 MB flash
+
+external_components:
+  - source:
+      type: local
+      path: ../../esphome/components
+    components: [ p1p2monitor ]
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: ${name}-fallback
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret api_key
+  actions:
+    # Send one P1P2Monitor command from Home Assistant, for example "V", "L1" or "C3".
+    # allow_control and allow_expert_commands below decide which commands are accepted.
+    - action: send_command
+      variables:
+        command: string
+      then:
+        - lambda: 'id(heat_pump).send_command(command.c_str());'
+
+# MQTT: activate it only when needed, for example for Node-RED or InfluxDB. For Home Assistant, use the api.
+# mqtt:
+#   broker: !secret mqtt_broker
+#   username: !secret mqtt_username
+#   password: !secret mqtt_password
+
+ota:
+  - platform: esphome
+    encryption: {}
+
+# The ATmega uses UART0 (GPIO1/GPIO3). Do not let the logger use it.
+logger:
+  baud_rate: 0
+  level: INFO
+
+# Usage monitoring: heap, fragmentation and loop time (sensors below). Remove it when you do not need it.
+debug:
+  update_interval: 30s
+
+uart:
+  id: atmega_uart
+  tx_pin: GPIO1
+  rx_pin: GPIO3
+  baud_rate: 250000
+  rx_buffer_size: 4096
+
+p1p2monitor:
+  id: heat_pump
+  uart_id: atmega_uart
+  crc_check: true
+  # Bridge v1.2 and later: GPIO15 must be HIGH, else the ATmega output does not reach the ESP.
+  serial_enable_pin: GPIO15
+  # true = the switches, selects, numbers and thermostats below can write parameters to the heat pump.
+  # The ATmega must also be in auxiliary control mode: send the command "L1" one time (it is saved).
+  allow_control: true
+  # true = also accept K, L96-L99, W, Q<n>, M<n>, N<n>, I<n>, T<n>, O<n>, U<n> and X<n>.
+  # These commands can restart the ATmega or the heat pump, or disturb the bus. Keep false.
+  allow_expert_commands: false
+
+sensor:
+  - platform: debug
+    free:
+      name: Heap free
+    block:
+      name: Heap max block  # largest free block: low values mean fragmented memory
+    fragmentation:
+      name: Heap fragmentation
+    loop_time:
+      name: Loop time
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    leaving_water_temperature:
+      id: leaving_water_temperature
+      name: Leaving water temperature
+    return_water_temperature:
+      name: Return water temperature
+    dhw_tank_temperature:
+      id: dhw_tank_temperature
+      name: Domestic Hot Water tank temperature
+    outdoor_temperature:
+      name: Outdoor temperature
+    room_temperature:
+      id: room_temperature
+      name: Room temperature
+    dhw_setpoint:
+      name: Domestic Hot Water setpoint
+    water_pressure:
+      name: Water pressure
+    water_flow:
+      name: Water flow
+    lwt_setpoint:
+      name: LWT setpoint
+    electricity_total:
+      name: Electricity consumed total
+    energy_produced_total:
+      name: Energy produced total
+    hours_compressor_heating:
+      name: Compressor hours heating
+    compressor_starts:
+      name: Compressor starts
+    bus_voltage:
+      name: P1P2 bus voltage
+    atmega_uptime:
+      name: ATmega uptime
+    atmega_read_errors:
+      name: ATmega read errors
+    atmega_write_budget:
+      name: ATmega write budget
+
+binary_sensor:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    defrost:
+      name: Defrost
+
+text_sensor:
+  - platform: debug
+    device:
+      name: Device info
+    reset_reason:
+      name: Reset reason
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    indoor_unit_model:
+      name: Indoor unit model  # packet B1, sent now and then: can stay empty for a while
+    indoor_micon_id:
+      name: Indoor micon ID
+    outdoor_micon_id:
+      name: Outdoor micon ID
+
+switch:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    # ON = C2: the ATmega requests the counters each minute. It writes to the bus in a free slot.
+    counter_requests:
+      name: Counter requests
+    # The switches below need allow_control and L1.
+    space_operation:
+      name: Space heating or cooling
+    dhw:
+      name: Domestic Hot Water operation
+    dhw_boost:
+      name: Domestic Hot Water boost
+
+select:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    # These selects need allow_control and L1. They are not tested yet.
+    operation_mode:
+      name: Operation mode
+    #    lwt_program:
+    #      name: LWT program
+    #    quiet_mode:
+    #      name: Quiet mode
+    #    quiet_level:
+    #      name: Quiet level
+
+number:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    # These numbers need allow_control and L1.
+    # Each write is stored in the memory of the heat pump. Do not change these values from automations often.
+    lwt_heating_deviation:
+      name: LWT heating deviation  # weather-dependent program only
+    #    lwt_heating_setpoint:
+    #      name: LWT heating setpoint  # absolute program only, not tested yet
+    #      min_value: 25
+    #      max_value: 55
+    # The same setpoints as the room thermostat targets. Home Assistant also shows these while it is OFF.
+    # They have an effect only with room thermostat control (field setting [C-07]), not with leaving water control.
+    #    room_heating_setpoint:
+    #      name: Room heating setpoint
+    #    room_cooling_setpoint:
+    #      name: Room cooling setpoint
+
+climate:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    # Thermostats. They need allow_control and L1. Each one writes a mode (off/heat) and a target temperature.
+    # The state shows the read-back from the bus, so a change shows after some seconds.
+    # The target temperature has an effect only when the DHW operation mode (field setting [6-0D]) is "Reheat"
+    # (0 = reheat only). The target is probably the tank reheat temperature (field setting [6-0C]).
+    # In "Scheduled" and "Scheduled + reheat", the schedule uses its own preprogrammed temperatures.
+    dhw:
+      name: Domestic Hot Water  # preset boost = Domestic Hot Water boost (not tested yet)
+      current_temperature_sensor: dhw_tank_temperature
+    # Modes off/heat/cool/auto (space operation on/off + operation mode). Low target = room heating setpoint,
+    # high target = room cooling setpoint.
+    # The targets have an effect only when the unit control method (field setting [C-07]) is room thermostat
+    # control. With leaving water control, the heat pump does not use them.
+    room:
+      name: Room thermostat
+      current_temperature_sensor: room_temperature
+
+button:
+  - platform: p1p2monitor
+    p1p2monitor_id: heat_pump
+    # C3: one counter request cycle. The ATmega refuses it while counter_requests is ON.
+    request_counters:
+      name: Request counters
